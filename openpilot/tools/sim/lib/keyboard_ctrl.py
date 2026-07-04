@@ -59,6 +59,7 @@ def print_keyboard_help():
 
 def keyboard_poll_thread(q: 'Queue[QueueMessage]') -> None:
   print_keyboard_help()
+  debug = bool(os.environ.get("DEBUG_KBD"))
 
   stdin_fd = sys.stdin.fileno()
   old_settings = termios.tcgetattr(stdin_fd)
@@ -84,6 +85,8 @@ def keyboard_poll_thread(q: 'Queue[QueueMessage]') -> None:
         if ch == 'q':
           q.put(control_cmd_gen("quit"))
           return
+        if debug:
+          print(f"[kbd] recv {ch!r}", flush=True)
         if ch in ONE_SHOT:
           q.put(control_cmd_gen(ONE_SHOT[ch]))
         now = time.monotonic()
@@ -99,10 +102,14 @@ def keyboard_poll_thread(q: 'Queue[QueueMessage]') -> None:
       for ch, cmd in CONTINUOUS_FULL.items():
         if ch in held:
           q.put(control_cmd_gen(cmd))
+          if debug:
+            print(f"[kbd] emit {cmd}", flush=True)
       for ch, sign in STEER_KEYS.items():
         if ch in held:
           mag = min((now - held[ch][0]) / STEER_RAMP_TIME, 1.0)
           q.put(control_cmd_gen(f"steer_{sign * mag}"))
+          if debug:
+            print(f"[kbd] emit steer_{sign * mag:.2f}", flush=True)
 
       time.sleep(TICK)
   finally:
