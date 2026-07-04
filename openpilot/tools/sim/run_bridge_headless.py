@@ -3,10 +3,15 @@
 Starts the MetaDrive bridge, waits for the world, then auto-engages cruise
 (Set then Resume), equivalent to pressing '2' then '1' in run_bridge.
 
-Usage (from repo root, background-friendly):
+If stdin is a real TTY (run in the foreground), keyboard control is enabled
+after auto-engage: same keys as run_bridge (1/2/3 cruise, wasd manual, r reset,
+i ignition, q quit). Run in the background (redirected stdin) for pure headless.
+
+Usage (from repo root):
   OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES PYTHONPATH=$PWD \
     python openpilot/tools/sim/run_bridge_headless.py
 """
+import sys
 import time
 
 from openpilot.tools.sim.run_bridge import create_bridge
@@ -33,6 +38,12 @@ def main():
   print("sending cruise_up (Resume)", flush=True)
   queue.put(control_cmd_gen("cruise_up"))
   print("engage commands sent; bridge stays up.", flush=True)
+
+  if sys.stdin.isatty():
+    # foreground with a real TTY: hand over to the normal keyboard loop ('q' quits)
+    from openpilot.tools.sim.lib.keyboard_ctrl import keyboard_poll_thread
+    keyboard_poll_thread(queue)
+    bridge.shutdown()
 
   proc.join()
 

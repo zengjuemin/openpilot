@@ -207,30 +207,29 @@ openpilot sim 官方仅 Linux CI 验证。换 Linux/Docker 可避开 macOS 的 m
 
 ### 推荐：单窗口后台版（headless，2026-07-04 验证通过）
 
-`tools/sim/run_bridge_headless.py` 替代终端 B 手按 `2`/`1`：等 world 就绪后自动向 bridge queue 发 cruise Set/Resume，全程不需要 TTY，因此两个进程都可后台跑——**一个终端窗口即可**：
+`tools/sim/run_bridge_headless.py` 替代终端 B 手按 `2`/`1`：等 world 就绪后自动向 bridge queue 发 cruise Set/Resume。manager 后台、bridge 前台——**一个终端窗口即可**：
 
 ```bash
 cd /Users/zengjuemin/Documents/python_workspace/openpilot
 
-# 1. openpilot 侧（manager + UI 窗口）
+# 1. openpilot 侧（manager + UI 窗口），后台
 SCALE=2 ./openpilot/tools/sim/launch_openpilot.sh > /tmp/sim.log 2>&1 &
 
-# 2. 等 manager 起来后跑 headless bridge（含 MetaDrive 世界加载 + 自动 engage）
+# 2. 等 manager 起来后前台跑 headless bridge（world 加载约 1 分钟 + 自动 engage）
 sleep 20
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES PYTHONPATH=$PWD \
   /Users/zengjuemin/miniforge3/envs/openpilot/bin/python \
-  openpilot/tools/sim/run_bridge_headless.py > /tmp/bridge.log 2>&1 &
-
-# 3. 观察进度：world 加载约 1 分钟
-tail -f /tmp/bridge.log   # 依次出现 WORLD RUNNING → sending cruise_* → engage commands sent
+  openpilot/tools/sim/run_bridge_headless.py
+# 依次打印 WORLD RUNNING → sending cruise_* → engage commands sent
 ```
 
-之后 UI 窗口自动进入 engaged 状态（方向盘图标 + 路径叠加），车自动驾驶。停止：`pkill -f run_bridge_headless; pkill -f openpilot.system.manager`。
+之后 UI 窗口自动进入 engaged 状态（方向盘图标 + 路径叠加），车自动驾驶。
 
-注意：
+**键盘控制**：脚本 engage 后检测 stdin —— 前台跑（如上）键盘自动可用，按键与 run_bridge 相同（`1`/`2`/`3` 巡航、`wasd` 手动、`r` 重置、`i` 点火、`q` 退出）；按 `q` 退出 bridge。后台跑（`> log 2>&1 &`，stdin 非 TTY）则为纯 headless、无键盘，适合 CI。**注意按键要敲在这个终端窗口里，不是 UI 窗口**——UI 窗口不接收驾驶按键。
 
-- headless 版没有键盘控制（wasd/r/i 等）。要手动开车 → 用下面的交互版。
-- 改了 openpilot 进程代码后必须整体重启：manager **不会**重启死掉的子进程（单杀 selfdrived 会一直红）。
+停止：前台按 `q`（或 `pkill -f run_bridge_headless`），再 `pkill -f openpilot.system.manager`。
+
+注意：改了 openpilot 进程代码后必须整体重启：manager **不会**重启死掉的子进程（单杀 selfdrived 会一直红）。
 
 ### 备选：交互版（需前台 TTY）
 
