@@ -35,7 +35,9 @@ KEYBOARD_HELP = """
 
 # one-shot: fired once per keypress (key repeat still re-fires, matching the
 # original getch loop). continuous: held-state — emit every tick while held,
-# stop ~HELD_TIMEOUT after release.
+# stop ~HELD_TIMEOUT after release. steer ramps with hold duration so a/d is
+# actually visible (bridge multiplies steer by -40, so ±0.15 = ±6° — too small;
+# ramping to ±1.0 = ±40° gives usable manual steering).
 ONE_SHOT = {
   '1': 'cruise_up',
   '2': 'cruise_down',
@@ -45,12 +47,9 @@ ONE_SHOT = {
   'z': 'blinker_left',
   'x': 'blinker_right',
 }
-CONTINUOUS = {
-  'w': 'throttle_1.0',
-  's': 'brake_1.0',
-  'a': 'steer_-0.15',
-  'd': 'steer_0.15',
-}
+CONTINUOUS_FULL = {'w': 'throttle_1.0', 's': 'brake_1.0'}  # full-on while held
+STEER_KEYS = {'a': -1.0, 'd': 1.0}  # sign matches legacy steer_-0.15 / steer_0.15
+STEER_RAMP_TIME = 0.5  # seconds held -> full steer
 HELD_TIMEOUT = 0.2  # > OS key-repeat interval; < human-noticeable gap
 TICK = 0.05
 
@@ -73,7 +72,8 @@ def keyboard_poll_thread(q: 'Queue[QueueMessage]') -> None:
     mode[CC][VTIME] = 0
     termios.tcsetattr(stdin_fd, termios.TCSAFLUSH, mode)
 
-    held: dict[str, float] = {}  # key -> last_seen monotonic
+    # key -> (first_seen, last_seen) monotonic
+    held: dict[str, tuple[float, float]] = {}
 
     while True:
       # drain all available chars (OS key repeat produces a burst)
@@ -86,17 +86,23 @@ def keyboard_poll_thread(q: 'Queue[QueueMessage]') -> None:
           return
         if ch in ONE_SHOT:
           q.put(control_cmd_gen(ONE_SHOT[ch]))
-        if ch in CONTINUOUS:
-          held[ch] = time.monotonic()
+        now = time.monotonic()
+        if ch in CONTINUOUS_FULL or ch in STEER_KEYS:
+          prev = held.get(ch)
+          held[ch] = (prev[0] if prev else now, now)
 
       now = time.monotonic()
       for ch in list(held):
-        if now - held[ch] > HELD_TIMEOUT:
+        if now - held[ch][1] > HELD_TIMEOUT:
           del held[ch]
 
-      for ch, cmd in CONTINUOUS.items():
+      for ch, cmd in CONTINUOUS_FULL.items():
         if ch in held:
           q.put(control_cmd_gen(cmd))
+      for ch, sign in STEER_KEYS.items():
+        if ch in held:
+          mag = min((now - held[ch][0]) / STEER_RAMP_TIME, 1.0)
+          q.put(control_cmd_gen(f"steer_{sign * mag}"))
 
       time.sleep(TICK)
   finally:
@@ -111,7 +117,7 @@ if __name__ == '__main__':
   # ponytail: verify coverage — union of ONE_SHOT + CONTINUOUS + 'q' matches the
   # documented key set, so no documented key silently does nothing.
   documented = set("123riqxzwasd")
-  handled = set(ONE_SHOT) | set(CONTINUOUS) | {'q'}
+  handled = set(ONE_SHOT) | set(CONTINUOUS_FULL) | set(STEER_KEYS) | {'q'}
   assert handled == documented, f"key coverage mismatch: {documented ^ handled}"
   print("key coverage OK:", sorted(handled))
 
