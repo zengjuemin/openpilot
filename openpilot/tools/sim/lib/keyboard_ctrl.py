@@ -50,7 +50,7 @@ ONE_SHOT = {
 CONTINUOUS_FULL = {'w': 'throttle_1.0', 's': 'brake_1.0'}  # full-on while held
 STEER_KEYS = {'a': -1.0, 'd': 1.0}  # sign matches legacy steer_-0.15 / steer_0.15
 STEER_RAMP_TIME = 0.5  # seconds held -> full steer
-HELD_TIMEOUT = 0.2  # > OS key-repeat interval; < human-noticeable gap
+HELD_TIMEOUT = 0.5  # must exceed OS initial key-repeat delay (~300-500ms)
 TICK = 0.05
 
 
