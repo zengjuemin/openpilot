@@ -2,6 +2,8 @@
 
 export PASSIVE="0"
 export NOBOARD="1"
+# macOS: native procs fork then touch CoreFoundation; disable the objc fork guard so they don't crash
+[[ "$(uname)" == "Darwin" ]] && export OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES"
 export SIMULATION="1"
 export SKIP_FW_QUERY="1"
 export FINGERPRINT="HONDA_CIVIC_2022"

@@ -272,13 +272,15 @@ class GuiApplication:
       atexit.register(self.close)
 
       flags = rl.ConfigFlags.FLAG_MSAA_4X_HINT
+      if PC:
+        flags |= rl.ConfigFlags.FLAG_WINDOW_RESIZABLE
       if ENABLE_VSYNC:
         flags |= rl.ConfigFlags.FLAG_VSYNC_HINT
       rl.set_config_flags(flags)
 
       rl.init_window(self._scaled_width, self._scaled_height, title)
 
-      needs_render_texture = self._scale != 1.0 or BURN_IN_MODE or RECORD
+      needs_render_texture = self._scale != 1.0 or BURN_IN_MODE or RECORD or PC
       if self._scale != 1.0:
         rl.set_mouse_scale(1 / self._scale, 1 / self._scale)
       if needs_render_texture:
@@ -636,7 +638,12 @@ class GuiApplication:
           rl.begin_drawing()
           rl.clear_background(rl.BLACK)
           src_rect = rl.Rectangle(0, 0, float(self._scaled_width), -float(self._scaled_height))
-          dst_rect = rl.Rectangle(0, 0, float(self._scaled_width), float(self._scaled_height))
+          # ponytail: fit offscreen buffer into live window (letterbox); PC-only resizable path.
+          # mouse coords are NOT remapped to the letterbox — sim is keyboard-driven, add if UI clicks needed.
+          win_w, win_h = rl.get_screen_width(), rl.get_screen_height()
+          fit = min(win_w / self._scaled_width, win_h / self._scaled_height)
+          dst_w, dst_h = self._scaled_width * fit, self._scaled_height * fit
+          dst_rect = rl.Rectangle((win_w - dst_w) / 2, (win_h - dst_h) / 2, dst_w, dst_h)
           texture = self._render_texture.texture
           if texture:
             if BURN_IN_MODE and self._burn_in_shader:
