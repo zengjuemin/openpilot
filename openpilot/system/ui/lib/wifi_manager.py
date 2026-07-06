@@ -164,7 +164,7 @@ class WifiManager:
       self._conn_monitor = open_dbus_connection_blocking(bus="SYSTEM")  # used by state monitor thread
       self._nm = DBusAddress(NM_PATH, bus_name=NM, interface=NM_IFACE)
     except FileNotFoundError:
-      cloudlog.exception("Failed to connect to system D-Bus")
+      cloudlog.warning("Failed to connect to system D-Bus; WifiManager disabled")
       self._router_main = None
       self._conn_monitor = None
       self._exit = True
@@ -204,6 +204,9 @@ class WifiManager:
     atexit.register(self.stop)
 
   def _initialize(self):
+    if self._exit:  # no system D-Bus (e.g. macOS) -> WifiManager inert
+      return
+
     def worker():
       self._wait_for_wifi_device()
 

@@ -333,7 +333,9 @@ class SelfdriveD:
           self.events.add(EventName.cameraMalfunction)
         elif not self.sm.all_freq_ok(self.camera_packets):
           self.events.add(EventName.cameraFrameRate)
-    if not REPLAY and self.rk.lagging:
+    # ponytail: macOS sim can't hold the 100Hz loop (CPU modeld steals cores), avg_dt trips
+    # rk.lagging permanently and soft-disables right after engage; gate like SIMULATION checks above.
+    if not REPLAY and not SIMULATION and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
     if self.CP.openpilotLongitudinalControl:
       if self.sm['radarState'].radarErrors.canError:
@@ -374,7 +376,10 @@ class SelfdriveD:
     if not self.CP.notCar:
       if not self.sm['livePose'].posenetOK:
         self.events.add(EventName.posenetInvalid)
-      if not self.sm['livePose'].inputsOK:
+      # ponytail: macOS sim runs modeld on CPU (no CUDA/QCOM, see modeld/SConscript), so
+      # cameraOdometry arrives >0.8s stale and locationd rejects it (livePose.inputsOK=False).
+      # That would block engagement forever in sim; gate like paramsdTemporaryError below.
+      if not self.sm['livePose'].inputsOK and (not SIMULATION or REPLAY):
         self.events.add(EventName.locationdTemporaryError)
       if not self.sm['liveParameters'].valid and cal_status == log.LiveCalibrationData.Status.calibrated and not TESTING_CLOSET and (not SIMULATION or REPLAY):
         self.events.add(EventName.paramsdTemporaryError)

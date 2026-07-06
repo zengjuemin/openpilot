@@ -1,6 +1,7 @@
 import signal
 import threading
 import functools
+import time
 import numpy as np
 
 from collections import namedtuple
@@ -35,6 +36,7 @@ def rk_loop(function, hz, exit_event: threading.Event):
 
 class SimulatorBridge(ABC):
   TICKS_PER_FRAME = 5
+  MANUAL_TIMEOUT = 0.2  # decay a latched manual channel to 0 if idle this long
 
   def __init__(self, dual_camera, high_quality):
     set_params_enabled()
@@ -57,6 +59,14 @@ class SimulatorBridge(ABC):
 
     self.past_startup_engaged = False
     self.startup_button_prev = True
+
+    # latched manual controls: keyboard emits at 20Hz while held, bridge runs at
+    # 100Hz. without latching, ~80% of ticks apply 0 -> pulsed control too weak to
+    # move the car. hold last value per channel, decay to 0 if a channel is idle
+    # longer than MANUAL_TIMEOUT (per-channel so holding 'w' doesn't keep a stale
+    # steer alive).
+    self.manual = {'throttle': 0., 'brake': 0., 'steer': 0.}
+    self.manual_ts = {'throttle': 0., 'brake': 0., 'steer': 0.}
 
     self.test_run = False
 
@@ -125,19 +135,24 @@ Ignition: {self.simulator_state.ignition} Engaged: {self.simulator_state.is_enga
       self.simulator_state.left_blinker = False
       self.simulator_state.right_blinker = False
 
-      throttle_manual = steer_manual = brake_manual = 0.
+      now = time.monotonic()
 
-      # Read manual controls
-      if not q.empty():
+      # Read manual controls: drain every queued command this tick and latch the
+      # continuous channels (steer/throttle/brake) so they persist across the ticks
+      # between 20Hz keyboard emits.
+      while not q.empty():
         message = q.get()
         if message.type == QueueMessageType.CONTROL_COMMAND:
           m = message.info.split('_')
           if m[0] == "steer":
-            steer_manual = float(m[1])
+            self.manual['steer'] = float(m[1])
+            self.manual_ts['steer'] = now
           elif m[0] == "throttle":
-            throttle_manual = float(m[1])
+            self.manual['throttle'] = float(m[1])
+            self.manual_ts['throttle'] = now
           elif m[0] == "brake":
-            brake_manual = float(m[1])
+            self.manual['brake'] = float(m[1])
+            self.manual_ts['brake'] = now
           elif m[0] == "cruise":
             if m[1] == "down":
               self.simulator_state.cruise_button = CruiseButtons.DECEL_SET
@@ -157,7 +172,16 @@ Ignition: {self.simulator_state.ignition} Engaged: {self.simulator_state.is_enga
           elif m[0] == "reset":
             self.world.reset()
           elif m[0] == "quit":
+            self.shutdown()  # breaks inner drain; outer while self._keep_alive then exits
             break
+
+      # decay idle channels, then read latched manual controls
+      for ch in self.manual:
+        if now - self.manual_ts[ch] > self.MANUAL_TIMEOUT:
+          self.manual[ch] = 0.
+      throttle_manual = self.manual['throttle']
+      brake_manual = self.manual['brake']
+      steer_manual = self.manual['steer']
 
       self.simulator_state.user_brake = brake_manual
       self.simulator_state.user_gas = throttle_manual

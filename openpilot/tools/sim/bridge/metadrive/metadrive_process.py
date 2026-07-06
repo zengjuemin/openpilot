@@ -1,4 +1,6 @@
 import math
+import os
+import platform
 import time
 import numpy as np
 
@@ -48,6 +50,37 @@ def apply_metadrive_patches(arrive_dest_done=True):
   if not arrive_dest_done:
     MetaDriveEnv._is_arrive_destination = arrive_destination_patch
 
+  if platform.system() == "Darwin":
+    # macOS: Apple's GLSL compiler on the GL 4.1 core context rejects the legacy
+    # texture2D() call in metadrive's terrain.frag.glsl (removed in GLSL 330 core;
+    # Linux drivers tolerate it). The failed compile makes the terrain -- which
+    # carries the road surface and lane lines -- render untextured white, so the
+    # driving model sees a white road and never moves (shouldStop=True forever).
+    # Patch the shader source at load time instead of editing site-packages.
+    from metadrive.engine.asset_loader import AssetLoader
+    from metadrive.engine.core.terrain import Terrain
+    from panda3d.core import NodePath, Shader
+
+    def make_render_state_patched(engine, vert, frag):
+      with open(AssetLoader.file_path("../shaders", vert)) as f:
+        vert_src = f.read().replace("texture2D(", "texture(")
+      with open(AssetLoader.file_path("../shaders", frag)) as f:
+        frag_src = f.read().replace("texture2D(", "texture(")
+      terrain_shader = Shader.make(Shader.SL_GLSL, vertex=vert_src, fragment=frag_src)
+
+      dummy_np = NodePath("Dummy")
+      dummy_np.setShader(terrain_shader)
+      return dummy_np.getState()
+
+    Terrain.make_render_state = staticmethod(make_render_state_patched)
+
+    # Same GL 4.1 core context also rejects the GLSL 120 skybox_mac shaders that
+    # metadrive picks on mac; the regular #version 150 skybox shaders compile
+    # fine, so make sky_box pick those (broken skybox = white sky + garbage
+    # polygon in the camera frames).
+    import metadrive.engine.core.sky_box as sky_box_module
+    sky_box_module.is_mac = lambda: False
+
 def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera_array, image_lock,
                       controls_recv: Connection, simulation_state_send: Connection, vehicle_state_send: Connection,
                       exit_event, op_engaged, test_duration, test_run):
@@ -69,6 +102,7 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
   def reset():
     env.reset()
     env.vehicle.config["max_speed_km_h"] = 1000
+
     lane_idx_prev, _ = get_current_lane_info(env.vehicle)
 
     simulation_state = metadrive_simulation_state(
@@ -95,7 +129,22 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
 
   rk = Ratekeeper(100, None)
 
-  steer_ratio = 8
+  # SIM_RENDER=1 pops a top-down (bird's-eye) pygame window showing the whole
+  # track with the car moving on it. separate from the panda3d road cam; off for
+  # tests. fixed full-map view: scaling=None auto-fits the map into film_size
+  # (the old follow-cam scaling=5 view went blank once track_size=80 pushed the
+  # map past the 2000px film's 400m coverage).
+  render_topdown = bool(os.environ.get("SIM_RENDER")) and not test_run
+  if render_topdown:
+    bb = env.current_map.road_network.get_bounding_box()
+    td_camera = ((bb[0] + bb[1]) / 2, (bb[2] + bb[3]) / 2)
+
+  # openpilot commands/reads steering *wheel* angle; metadrive steers the front
+  # wheels. Convert with the Civic-like wheel/road ratio, and report the wheel
+  # angle back so the control loop sees what it commanded (reporting the front
+  # wheel angle as if it were the wheel angle made the controller wind up to
+  # saturation and oversteer the car off the road).
+  steer_ratio = 15
   vc = [0,0]
 
   while not exit_event.is_set():
@@ -103,7 +152,7 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
       velocity=vec3(x=float(env.vehicle.velocity[0]), y=float(env.vehicle.velocity[1]), z=0),
       position=env.vehicle.position,
       bearing=float(math.degrees(env.vehicle.heading_theta)),
-      steering_angle=env.vehicle.steering * env.vehicle.MAX_STEERING
+      steering_angle=env.vehicle.steering * env.vehicle.MAX_STEERING * steer_ratio
     )
     vehicle_state_send.send(vehicle_state)
 
@@ -126,12 +175,24 @@ def metadrive_process(dual_camera: bool, config: dict, camera_array, wide_camera
 
     if rk.frame % 5 == 0:
       _, _, terminated, _, _ = env.step(vc)
+      if render_topdown:
+        pos = env.vehicle.position
+        env.render(mode="top_down", camera_position=td_camera, scaling=None,
+                   film_size=(800, 800), screen_size=(800, 800),
+                   target_agent_heading_up=False,
+                   text={"pos": f"({pos[0]:.1f}, {pos[1]:.1f}) m"})
       timeout = True if start_time is not None and time.monotonic() - start_time >= test_duration else False
       lane_idx_curr, on_lane = get_current_lane_info(env.vehicle)
       out_of_lane = lane_idx_curr != lane_idx_prev or not on_lane
       lane_idx_prev = lane_idx_curr
 
-      if terminated or ((out_of_lane or timeout) and test_run):
+      if terminated and not test_run:
+        # interactive: out_of_road/crash respawns the car on the road and keeps
+        # driving, instead of tearing the bridge down (used to) or stranding it in
+        # the off-road void (previous _is_out_of_road patch).
+        lane_idx_prev = reset()
+        start_time = None
+      elif terminated or ((out_of_lane or timeout) and test_run):
         if terminated:
           done_result = env.done_function("default_agent")
         elif out_of_lane:

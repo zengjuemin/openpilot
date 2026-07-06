@@ -209,7 +209,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-  unblock_stdout()
+  # ponytail: os.forkpty() in unblock_stdout() deadlocks manager on macOS (fork-unsafe CoreFoundation);
+  # skip it there. Remove the guard if upstream makes unblock_stdout fork-safe on Darwin.
+  if sys.platform != "darwin":
+    unblock_stdout()
 
   try:
     main()
