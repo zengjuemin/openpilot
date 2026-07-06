@@ -12,10 +12,50 @@ Usage (from repo root):
     python openpilot/tools/sim/run_bridge_headless.py
 """
 import sys
+import threading
 import time
 
+from openpilot.cereal import messaging
 from openpilot.tools.sim.run_bridge import create_bridge
-from openpilot.tools.sim.bridge.common import control_cmd_gen
+from openpilot.tools.sim.bridge.common import QueueMessageType, control_cmd_gen
+
+
+class KeyboardGate:
+  """Queue proxy for the keyboard thread: '3' (cruise cancel) parks the reengage
+  watchdog so manual WASD driving sticks; '1'/'2' hand control back to it."""
+  def __init__(self, q, manual):
+    self.q = q
+    self.manual = manual
+
+  def put(self, msg):
+    if msg.type == QueueMessageType.CONTROL_COMMAND:
+      if msg.info == "cruise_cancel":
+        self.manual.set()
+      elif msg.info in ("cruise_up", "cruise_down"):
+        self.manual.clear()
+    self.q.put(msg)
+
+
+def reengage_watchdog(queue, manual):
+  """Re-engage cruise if openpilot disengages (e.g. after an off-road respawn).
+  Without this the car respawns on the road but sits parked forever.
+  Paused while `manual` is set (user pressed 3) so it doesn't fight the user."""
+  sm = messaging.SubMaster(['selfdriveState'])
+  idle = 0
+  while True:
+    sm.update(1000)
+    if manual.is_set():
+      idle = 0
+    elif sm['selfdriveState'].engageable and not sm['selfdriveState'].active:
+      idle += 1
+      if idle >= 3:
+        print("watchdog: re-engaging cruise", flush=True)
+        queue.put(control_cmd_gen("cruise_down"))
+        time.sleep(1)
+        queue.put(control_cmd_gen("cruise_up"))
+        idle = 0
+    else:
+      idle = 0
 
 
 def main():
@@ -39,10 +79,13 @@ def main():
   queue.put(control_cmd_gen("cruise_up"))
   print("engage commands sent; bridge stays up.", flush=True)
 
+  manual = threading.Event()
+  threading.Thread(target=reengage_watchdog, args=(queue, manual), daemon=True).start()
+
   if sys.stdin.isatty():
     # foreground with a real TTY: hand over to the normal keyboard loop ('q' quits)
     from openpilot.tools.sim.lib.keyboard_ctrl import keyboard_poll_thread
-    keyboard_poll_thread(queue)
+    keyboard_poll_thread(KeyboardGate(queue, manual))
     bridge.shutdown()
 
   proc.join()

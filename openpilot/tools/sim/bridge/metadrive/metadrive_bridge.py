@@ -27,7 +27,7 @@ def curve_block(length, angle=45, direction=0):
     "dir": direction
   }
 
-def create_map(track_size=60):
+def create_map(track_size=120):
   curve_len = track_size * 2
   return dict(
     type=MapGenerateMethod.PG_MAP_FILE,
@@ -83,6 +83,10 @@ class MetaDriveBridge(SimulatorBridge):
       arrive_dest_done=False,
       traffic_density=0.0, # traffic is incredibly expensive
       map_config=create_map(),
+      # terrain (which carries the road surface + lane lines) only spans
+      # map_region_size meters; the default 1024 clips the far corner of this
+      # track, so the model sees the road end mid-curve and drives straight off.
+      map_region_size=2048,
       decision_repeat=1,
       physics_world_step_size=self.TICKS_PER_FRAME/100,
       preload_models=False,
